@@ -41,6 +41,7 @@
       pkgs.gcc
       pkgs.i2c-tools
       pkgs.rustup
+      pkgs.gh
     ];
 
   fonts.packages = [

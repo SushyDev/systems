@@ -12,7 +12,7 @@
     ./programs.nix
     ./security.nix
     ./services.nix
-    ./k3s.nix
+    #./k3s.nix
 
     ./system/default.nix
     ../shared/oxidation.nix
