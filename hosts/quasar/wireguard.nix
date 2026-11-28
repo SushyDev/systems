@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 {
   # --- WireGuard: dial pulsar, so pulsar can reach this laptop
   #
@@ -23,6 +23,37 @@
         persistentKeepalive = 25;
       }
     ];
+    # The launchd job below brings it up instead: nix-darwin's own job runs
+    # wg-quick once at boot and never retries after a failed start.
+    autostart = false;
+  };
+
+  # Brings wg0 up at boot and again within 30 s whenever it is down: after a
+  # restart before the network is ready, or after wireguard-go dies. A tunnel
+  # that is up is left alone. Waiting for /nix/store comes from nix-darwin's
+  # `script` wrapper, since the store volume mounts after launchd starts jobs.
+  launchd.daemons.wg-quick-wg0 = {
+    path = [
+      pkgs.wireguard-tools
+      pkgs.wireguard-go
+      "/usr/bin"
+      "/bin"
+      "/usr/sbin"
+      "/sbin"
+    ];
+    script = ''
+      if ! wg show wg0 >/dev/null 2>&1; then
+        # a stale wg0 left by a dead wireguard-go would make `up` refuse
+        wg-quick down wg0 >/dev/null 2>&1 || true
+        wg-quick up wg0
+      fi
+    '';
+    serviceConfig = {
+      RunAtLoad = true;
+      StartInterval = 30;
+      StandardOutPath = "/var/log/wg-quick-wg0.log";
+      StandardErrorPath = "/var/log/wg-quick-wg0.log";
+    };
   };
 
   # Remote Login (Apple's sshd), keys only.
