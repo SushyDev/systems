@@ -42,15 +42,26 @@
       "/sbin"
     ];
     script = ''
-      if ! wg show wg0 >/dev/null 2>&1; then
+      # On macOS wg0 is a utunN; only wg-quick knows the name, via this file.
+      iface=$(cat /var/run/wireguard/wg0.name 2>/dev/null || true)
+      if [ -z "$iface" ] || ! wg show "$iface" >/dev/null 2>&1; then
+        # wg-quick warns that /etc/wireguard/wg0.conf, a store symlink, is world
+        # readable. It holds no secret (the key is set by PostUp), but run it
+        # from a root-only copy so the warning stays meaningful.
+        conf=/var/db/wireguard/wg0.conf
+        install -d -m 700 /var/db/wireguard
+        install -m 600 /etc/wireguard/wg0.conf "$conf"
         # a stale wg0 left by a dead wireguard-go would make `up` refuse
-        wg-quick down wg0 >/dev/null 2>&1 || true
-        wg-quick up wg0
+        wg-quick down "$conf" >/dev/null 2>&1 || true
+        wg-quick up "$conf"
       fi
     '';
     serviceConfig = {
       RunAtLoad = true;
       StartInterval = 30;
+      # wg-quick leaves wireguard-go running in the background; without this,
+      # launchd kills it with the rest of the job's process group on exit.
+      AbandonProcessGroup = true;
       StandardOutPath = "/var/log/wg-quick-wg0.log";
       StandardErrorPath = "/var/log/wg-quick-wg0.log";
     };

@@ -15,6 +15,7 @@ in
     ./home-manager.nix
     ./plist-manager.nix
     ./wireguard.nix
+    ./devos-caffeinate.nix
   ]
   ++ (with traits; [
     (useGroupOwnedFlake {
