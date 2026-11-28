@@ -15,7 +15,11 @@ in
     run /usr/bin/defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys -dict-add \
       ${disabledHotKey 64 [ 32 49 1048576 ]} \
       ${disabledHotKey 263 [ 32 49 1179648 ]}
-    run /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u
+    # Applies them to the running session; a user who isn't logged in has none
+    # (each call fails with 268435459) and picks them up at next login instead.
+    if /bin/launchctl print "gui/$UID" >/dev/null 2>&1; then
+      run /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u
+    fi
   '';
 
   programs.nix-plist-manager = {
