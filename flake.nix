@@ -53,6 +53,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    learnharness = {
+      url = "path:/Users/sushy/Documents/Projects/learnharness-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Tracks upstream Claude Code releases directly (nixpkgs lags behind) and
     # bundles its own node. nixpkgs is deliberately NOT followed here: the
     # upstream cachix cache only has hits for the flake's own pinned nixpkgs.
@@ -61,11 +66,11 @@
     };
 
     dotfiles = {
-      #url = "path:/Users/work/Documents/Projects/dotfiles";
-      url = "https://github.com/sushydev/dotfiles";
-      type = "git";
-      ref = "main";
-      submodules = true;
+      url = "path:/Users/sushy/Documents/Projects/dotfiles";
+      #url = "https://github.com/sushydev/dotfiles";
+#type = "git";
+#ref = "main";
+#submodules = true;
     };
 
     # The Bentix development OS: its NixOS module, from its main checkout on pulsar.

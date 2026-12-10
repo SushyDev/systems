@@ -27,6 +27,7 @@ in
     #pkgs.discord-ptb
     #pkgs.blender
     pkgs.docker-compose
+    pkgs.learnharness # from inputs.learnharness overlay
   ];
 
   home.file = {

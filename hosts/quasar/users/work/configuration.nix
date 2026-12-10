@@ -40,6 +40,7 @@ in
     pkgs.acli
     pkgs.antigravity-cli
     pkgs.fnm
+    pkgs.learnharness # from inputs.learnharness overlay
   ];
 
   home.file = {

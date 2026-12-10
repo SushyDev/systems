@@ -32,6 +32,7 @@ in
   # nixpkgs.overlays = [ inputs.nix-darwin-apps.overlays.default ];
   nixpkgs.overlays = [
     inputs.claude-code.overlays.default
+    inputs.learnharness.overlays.default
     # fnm 1.39.0: zstd-sys probes for libzstd via pkg-config, missing upstream
     (final: prev: {
       fnm = prev.fnm.overrideAttrs (old: {
