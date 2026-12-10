@@ -33,8 +33,12 @@ lib.mkMerge [
           force = true;
           text = builtins.toJSON {
             "$schema" = "https://vicinae.com/schemas/config.json";
-            # Qt swaps the modifiers on macOS: "control" is ⌘.
+            # Qt swaps the modifiers on macOS: "control"/"cmd" is ⌘, "meta" is ⌃.
             global_shortcuts.toggle = "control+space";
+            # Entrypoint shortcuts are registered system-wide, like the toggle.
+            providers.clipboard.entrypoints.history.shortcut = "meta+cmd+v";
+            tray.enabled = false;
+            pop_to_root_on_close = true;
           };
         };
       };
