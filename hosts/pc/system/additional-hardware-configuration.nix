@@ -26,7 +26,6 @@
     kernel.sysctl."net.ipv4.ip_unprivileged_port_start" = 80;
 
     kernelParams = [
-      "pci=acpi"
       "quiet"
       "splash"
       "udev.log_level=3"

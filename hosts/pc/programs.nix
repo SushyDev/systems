@@ -7,7 +7,7 @@
   programs.steam = {
     enable = true; # Master switch, already covered in installation
     remotePlay.openFirewall = true; # For Steam Remote Play
-    dedicatedServer.openFirewall = true; # For Source Dedicated Server hosting
+    dedicatedServer.openFirewall = false;
     extraCompatPackages = [
       pkgs.proton-ge-bin
     ];

@@ -16,10 +16,7 @@ in
         or (lib.attrNames (lib.filterAttrs (_name: user: user.isNormalUser) config.users.users));
   };
 
-  nix.settings.trusted-users = [
-    "root"
-    "@${group}"
-  ];
+  nix.settings.trusted-users = [ "@${group}" ];
 
   environment.shellAliases.nixos-switch = "${lib.getExe config.system.build.nixos-rebuild} switch --sudo --flake ${path}";
 

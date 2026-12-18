@@ -1,11 +1,13 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
-  services.emacs.enable = true;
-
   services.openssh = {
     enable = true;
     ports = [ 22 ];
-    extraConfig = "UsePrivilegeSeparation sandbox";
+    settings = {
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+    };
   };
 
   # Enable NixOS containers
@@ -14,10 +16,6 @@
   virtualisation.docker = {
     enable = true;
     enableOnBoot = true;
-    rootless = {
-      enable = false;
-      setSocketVariable = true;
-    };
   };
 
   # System optimizations
@@ -31,6 +29,15 @@
 
   # Enable fstrim for SSD optimization
   services.fstrim.enable = true;
+
+  # SMART monitoring; the root disk is a QLC SSD (Samsung 860 QVO)
+  services.smartd.enable = true;
+
+  services.journald.settings.Journal.SystemMaxUse = "500M";
+
+  # DrKonqi's coredump launcher has crash-looped thousands of times; keep
+  # systemd-coredump but stop handing dumps to KDE's crash reporter.
+  systemd.services."drkonqi-coredump-processor@".wantedBy = lib.mkForce [ ];
 
   # Disable unnecessary services
   services.tlp.enable = false;
