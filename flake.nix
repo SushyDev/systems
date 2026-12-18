@@ -71,11 +71,11 @@
     };
 
     dotfiles = {
-      url = "path:/Users/sushy/Documents/Projects/dotfiles";
-      #url = "https://github.com/sushydev/dotfiles";
-#type = "git";
-#ref = "main";
-#submodules = true;
+      #url = "path:/Users/sushy/Documents/Projects/dotfiles";
+      url = "https://github.com/sushydev/dotfiles";
+      type = "git";
+      ref = "main";
+      submodules = true;
     };
 
     # The Bentix development OS: its NixOS module, from its main checkout on pulsar.

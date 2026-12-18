@@ -189,13 +189,20 @@
         "neovim-nightly-overlay": "neovim-nightly-overlay"
       },
       "locked": {
-        "narHash": "sha256-oqerPI4xXoNtC2pthJcovVCK8/5d1r824cN6sIVqLho=",
-        "path": "/Users/sushy/Documents/Projects/dotfiles",
-        "type": "path"
+        "lastModified": 1793644360,
+        "narHash": "sha256-YGKM9XhvB12duYKuWoUy5IesUp+ITU4iYHoFa3wZ33E=",
+        "ref": "main",
+        "rev": "d0c5c8f049f1f6f7a5ee0b3dc1cab9e971453438",
+        "revCount": 138,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/sushydev/dotfiles"
       },
       "original": {
-        "path": "/Users/sushy/Documents/Projects/dotfiles",
-        "type": "path"
+        "ref": "main",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/sushydev/dotfiles"
       }
     },
     "flake-compat": {
