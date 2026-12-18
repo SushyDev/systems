@@ -33,8 +33,14 @@ let
       runHook postBuild
     '';
 
+    # kbuild's modules_install signs the module with kmodigest and writes the
+    # xpad_8bitdo.ko.cer certificate that aggregateModules expects next to it.
     installPhase = ''
-      install -Dm644 xpad_8bitdo.ko $out/lib/modules/${kernel.modDirVersion}/extra/xpad_8bitdo.ko
+      runHook preInstall
+      make -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build M=$PWD \
+        ${lib.escapeShellArgs config.boot.kernelPackages.kernelModuleMakeFlags} \
+        INSTALL_MOD_PATH=$out INSTALL_MOD_DIR=extra modules_install
+      runHook postInstall
     '';
   };
 in
