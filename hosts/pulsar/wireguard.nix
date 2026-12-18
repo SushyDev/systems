@@ -28,6 +28,11 @@
         publicKey = "j2RWIT0p6Z59ARS9f6wZYtWuTXY/i2wjBQIvDxKKMyE=";
         allowedIPs = [ "10.77.0.2/32" ];
       }
+      {
+        # pc: hosts/pc/wireguard.nix, a part-time pool host for the devos's heavy runs
+        publicKey = "jB8M4iBMxq2eNQCXXXSyAfl6tGlAfYtKqPDTLDYf7wo=";
+        allowedIPs = [ "10.77.0.3/32" ];
+      }
     ];
   };
 
