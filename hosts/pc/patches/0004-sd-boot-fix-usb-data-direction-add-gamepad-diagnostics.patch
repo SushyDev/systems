@@ -1,0 +1,245 @@
+From 9efeb5033a0bc60041c2aa37074749caad21538f Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 00:38:54 +0200
+Subject: [PATCH] sd-boot: fix USB data direction, add gamepad diagnostics
+
+EFI_USB_DATA_DIRECTION had In and Out swapped relative to the UEFI spec
+(EfiUsbDataIn is 0). The XInput init request therefore went out with an
+OUT data stage under an IN bmRequestType, which the 8BitDo receiver
+does not take kindly to; it is now sent the right way round, with
+wIndex 0 as xpad does.
+
+The status screen gains a page with what the gamepad code actually saw:
+per pad, the init request and interrupt transfer results and how many
+callbacks and reports have arrived, plus every USB interface the
+firmware exposes with its class triple. On real hardware that is the
+only way to tell whether a pad was never enumerated, never matched,
+never started, or started but never reported. A pad whose transfer
+fails to start is now kept (marked as failed) so it shows up there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/boot.c         |   5 ++
+ src/boot/gamepad.c      | 107 ++++++++++++++++++++++++++++++++++------
+ src/boot/gamepad.h      |   3 ++
+ src/boot/proto/usb-io.h |   3 +-
+ 4 files changed, 101 insertions(+), 17 deletions(-)
+
+diff --git a/src/boot/boot.c b/src/boot/boot.c
+index 4d12ab0..ed1c455 100644
+--- a/src/boot/boot.c
++++ b/src/boot/boot.c
+@@ -378,6 +378,11 @@ static void print_status(Config *config, char16_t *loaded_image_path) {
+         else
+                 printf("              gamepads: none detected\n");
+ 
++        if (!ps_continue())
++                return;
++
++        gamepad_print_diagnostics();
++
+         if (!ps_continue())
+                 return;
+ 
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index bc8880d..6806dcc 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -2,6 +2,7 @@
+ 
+ #include "console.h"
+ #include "efi-log.h"
++#include "efi-string.h"
+ #include "gamepad.h"
+ #include "proto/simple-text-io.h"
+ #include "proto/usb-io.h"
+@@ -61,6 +62,16 @@ typedef struct {
+         const char *kind;
+         bool driven;
+         uint16_t prev_buttons;
++
++        /* Diagnostics for the status screen: there is no other way to see on real hardware where
++         * the chain from firmware to key press breaks. */
++        EFI_STATUS init_err, xfer_err;
++        uint32_t init_usb_status;
++        size_t interval, max_packet;
++        volatile uint32_t n_callbacks, n_reports;
++        volatile uint32_t last_usb_status;
++        volatile size_t last_length;
++        volatile uint8_t last_head[4];
+ } Pad;
+ 
+ /* Slots never move: a driven pad's slot is the context pointer the firmware hands back to
+@@ -146,9 +157,21 @@ static uint16_t decode_buttons(const uint8_t *report) {
+ static EFI_STATUS EFIAPI report_callback(void *data, size_t data_length, void *context, uint32_t status) {
+         Pad *pad = context;
+ 
+-        if (!pad || !data || status != 0 || data_length < XINPUT_REPORT_SIZE)
++        if (!pad)
+                 return EFI_SUCCESS;
+ 
++        pad->n_callbacks++;
++        pad->last_usb_status = status;
++        pad->last_length = data_length;
++        if (data)
++                for (size_t i = 0; i < ELEMENTSOF(pad->last_head); i++)
++                        pad->last_head[i] = i < data_length ? ((const uint8_t *) data)[i] : 0;
++
++        if (!data || status != 0 || data_length < XINPUT_REPORT_SIZE)
++                return EFI_SUCCESS;
++
++        pad->n_reports++;
++
+         const uint8_t *report = data;
+         if (report[0] != XINPUT_REPORT_TYPE_PAD)
+                 return EFI_SUCCESS;
+@@ -236,23 +259,24 @@ static Pad *pad_free_slot(void) {
+         return NULL;
+ }
+ 
+-static void xinput_send_init(EFI_USB_IO_PROTOCOL *usb, uint8_t interface_number) {
++static void xinput_send_init(Pad *pad) {
++        /* wIndex 0, as xpad sends it. */
+         EFI_USB_DEVICE_REQUEST req = {
+                 .RequestType = XINPUT_INIT_REQUEST_TYPE,
+                 .Request = XINPUT_INIT_REQUEST,
+                 .Value = XINPUT_INIT_VALUE,
+-                .Index = interface_number,
+                 .Length = XINPUT_INIT_LENGTH,
+         };
+         uint8_t buf[XINPUT_INIT_LENGTH] = {};
+-        uint32_t usb_status = 0;
+ 
+         /* Genuine pads stall this, which is fine -- xpad ignores the result too. */
+-        EFI_STATUS err = usb->UsbControlTransfer(
+-                        usb, &req, EfiUsbDataIn, XINPUT_INIT_TIMEOUT_MS, buf, sizeof(buf), &usb_status);
+-        if (err != EFI_SUCCESS)
+-                log_debug_status(err, "XInput init request not accepted (USB status %#x), continuing: %m",
+-                                 usb_status);
++        pad->init_err = pad->usb->UsbControlTransfer(
++                        pad->usb, &req, EfiUsbDataIn, XINPUT_INIT_TIMEOUT_MS, buf, sizeof(buf),
++                        &pad->init_usb_status);
++        if (pad->init_err != EFI_SUCCESS)
++                log_debug_status(pad->init_err,
++                                 "XInput init request not accepted (USB status %#x), continuing: %m",
++                                 pad->init_usb_status);
+ }
+ 
+ /* Returns true if this handle became a pad we are now driving. */
+@@ -311,10 +335,12 @@ static bool pad_claim(EFI_HANDLE handle) {
+         }
+ 
+         pad->endpoint = endpoint;
++        pad->interval = interval;
++        pad->max_packet = max_packet;
+ 
+-        xinput_send_init(usb, iface.InterfaceNumber);
++        xinput_send_init(pad);
+ 
+-        EFI_STATUS err = usb->UsbAsyncInterruptTransfer(
++        pad->xfer_err = usb->UsbAsyncInterruptTransfer(
+                         usb,
+                         endpoint,
+                         /* IsNewTransfer= */ true,
+@@ -322,16 +348,20 @@ static bool pad_claim(EFI_HANDLE handle) {
+                         max_packet,
+                         report_callback,
+                         pad);
+-        if (err != EFI_SUCCESS) {
+-                log_debug_status(err, "Cannot start interrupt transfer for USB %04x:%04x: %m",
++
++        /* Kept even on failure, so the status screen can show why. Not retried: pad_known() keeps
++         * the handle from being claimed again until it goes away. */
++        pad->handle = handle;
++        n_pads++;
++
++        if (pad->xfer_err != EFI_SUCCESS) {
++                log_debug_status(pad->xfer_err, "Cannot start interrupt transfer for USB %04x:%04x: %m",
+                                  dev.IdVendor, dev.IdProduct);
+-                *pad = (Pad) {};
++                pad->kind = "XInput (transfer failed)";
+                 return false;
+         }
+ 
+-        pad->handle = handle;
+         pad->driven = true;
+-        n_pads++;
+ 
+         log_debug("Driving XInput pad %04x:%04x on endpoint %#x, %zu bytes every %zums.",
+                   dev.IdVendor, dev.IdProduct, endpoint, max_packet, interval);
+@@ -453,3 +483,48 @@ bool gamepad_describe(size_t i, uint16_t *ret_vid, uint16_t *ret_pid, const char
+ 
+         return false;
+ }
++
++void gamepad_print_diagnostics(void) {
++        printf("gamepad poll: %ls\n", key_event ? u"active" : u"inactive");
++
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
++                if (!pad->handle)
++                        continue;
++
++                printf("  pad %04x:%04x %s, %ls\n", pad->vid, pad->pid, pad->kind,
++                       pad_present(pad) ? u"present" : u"GONE");
++                printf("    endpoint %#x, %zu bytes every %zums\n", pad->endpoint, pad->max_packet, pad->interval);
++                printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
++                printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
++                printf("    callbacks %u, reports %u, last: status %#x, %zu bytes, %02x %02x %02x %02x\n",
++                       pad->n_callbacks, pad->n_reports, pad->last_usb_status, pad->last_length,
++                       pad->last_head[0], pad->last_head[1], pad->last_head[2], pad->last_head[3]);
++        }
++
++        /* Every USB interface the firmware gave us, so a pad we did not recognise still shows up. */
++        _cleanup_free_ EFI_HANDLE *handles = NULL;
++        size_t n_handles = 0;
++        EFI_STATUS err = BS->LocateHandleBuffer(
++                        ByProtocol, MAKE_GUID_PTR(EFI_USB_IO_PROTOCOL), NULL, &n_handles, &handles);
++        if (err != EFI_SUCCESS) {
++                printf_status(err, "USB I/O handles: none (%m)\n");
++                return;
++        }
++
++        printf("USB I/O handles: %zu\n", n_handles);
++        for (size_t i = 0; i < n_handles; i++) {
++                EFI_USB_IO_PROTOCOL *usb = NULL;
++                EFI_USB_DEVICE_DESCRIPTOR dev = {};
++                EFI_USB_INTERFACE_DESCRIPTOR iface = {};
++
++                if (BS->HandleProtocol(handles[i], MAKE_GUID_PTR(EFI_USB_IO_PROTOCOL), (void **) &usb) != EFI_SUCCESS)
++                        continue;
++                (void) usb->UsbGetDeviceDescriptor(usb, &dev);
++                (void) usb->UsbGetInterfaceDescriptor(usb, &iface);
++
++                printf("  %04x:%04x if %u class %02x/%02x/%02x, %u endpoints%ls\n",
++                       dev.IdVendor, dev.IdProduct, iface.InterfaceNumber, iface.InterfaceClass,
++                       iface.InterfaceSubClass, iface.InterfaceProtocol, iface.NumEndpoints,
++                       pad_known(handles[i]) ? u" [pad]" : u"");
++        }
++}
+diff --git a/src/boot/gamepad.h b/src/boot/gamepad.h
+index 78e94ed..97451fe 100644
+--- a/src/boot/gamepad.h
++++ b/src/boot/gamepad.h
+@@ -28,3 +28,6 @@ size_t gamepad_n_devices(void);
+ 
+ /* For the status screen: describes pad i, e.g. "2dc8:310b XInput". */
+ bool gamepad_describe(size_t i, uint16_t *ret_vid, uint16_t *ret_pid, const char **ret_kind);
++
++/* For the status screen: per-pad transfer state and every USB interface the firmware exposes. */
++void gamepad_print_diagnostics(void);
+diff --git a/src/boot/proto/usb-io.h b/src/boot/proto/usb-io.h
+index 4132b25..5b969c2 100644
+--- a/src/boot/proto/usb-io.h
++++ b/src/boot/proto/usb-io.h
+@@ -8,9 +8,10 @@
+ #define EFI_USB_IO_PROTOCOL_GUID \
+         GUID_DEF(0x2b2f68d6, 0x0cd2, 0x44cf, 0x8e, 0x8b, 0xbb, 0xa2, 0x0b, 0x1b, 0x5b, 0x75)
+ 
++/* Order matters: this is the ABI, and the spec has In first. */
+ typedef enum {
+-        EfiUsbDataOut,
+         EfiUsbDataIn,
++        EfiUsbDataOut,
+         EfiUsbNoData,
+ } EFI_USB_DATA_DIRECTION;
+ 

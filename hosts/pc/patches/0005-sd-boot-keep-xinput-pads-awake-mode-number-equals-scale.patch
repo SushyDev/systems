@@ -1,0 +1,160 @@
+From 8353adaaa18f0c276731e776be13a57593c07526 Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 00:51:11 +0200
+Subject: [PATCH] sd-boot: keep XInput pads awake, mode number equals font
+ scale
+
+Send the player LED output report (01 03 06) on the pad's interrupt
+OUT endpoint once it is claimed, and again every 10 seconds while the
+menu is up. That is how xpad tells a pad a host has picked it up;
+without it the 8BitDo receiver's pad goes back to sleep within seconds.
+The status screen shows the result.
+
+Console modes go back to mode N meaning Nx font scaling. The reversed
+order made console-mode "max" sane, but it put the useful scales out of
+reach of the values nixpkgs accepts (0/1/2/5), and "console-mode 2"
+reading as 2x is what anyone looking at loader.conf expects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/gamepad.c | 55 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/boot/textfb.c  |  9 ++++----
+ 2 files changed, 59 insertions(+), 5 deletions(-)
+
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index 6806dcc..4e99b88 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -54,10 +54,20 @@
+ #define XINPUT_INIT_LENGTH       20U
+ #define XINPUT_INIT_TIMEOUT_MS   25U
+ 
++/* Player LED output report, as xpad sends it: 01 03 <pattern>. Lighting a player LED is how a host
++ * tells a pad it has been picked up; wireless pads left without one tend to give up and sleep. Sent
++ * again every KEEPALIVE_POLLS device polls (one a second), with a steady pattern so a repeat does
++ * not blink. */
++#define XINPUT_LED_PLAYER1_ON    0x06U
++#define XINPUT_OUT_TIMEOUT_MS    25U
++#define KEEPALIVE_POLLS          10U
++
+ typedef struct {
+         EFI_HANDLE handle;           /* NULL marks a free slot */
+         EFI_USB_IO_PROTOCOL *usb;
+         uint8_t endpoint;
++        uint8_t out_endpoint;        /* 0 if the interface has none */
++        EFI_STATUS led_err;
+         uint16_t vid, pid;
+         const char *kind;
+         bool driven;
+@@ -197,6 +207,25 @@ static EFI_STATUS EFIAPI report_callback(void *data, size_t data_length, void *c
+         return EFI_SUCCESS;
+ }
+ 
++static uint8_t find_interrupt_out_endpoint(EFI_USB_IO_PROTOCOL *usb, uint8_t n_endpoints) {
++        assert(usb);
++
++        for (uint8_t i = 0; i < n_endpoints; i++) {
++                EFI_USB_ENDPOINT_DESCRIPTOR ep = {};
++
++                if (usb->UsbGetEndpointDescriptor(usb, i, &ep) != EFI_SUCCESS)
++                        continue;
++                if ((ep.Attributes & USB_ENDPOINT_TYPE_MASK) != USB_ENDPOINT_INTERRUPT)
++                        continue;
++                if (ep.EndpointAddress & USB_ENDPOINT_DIR_IN)
++                        continue;
++
++                return ep.EndpointAddress;
++        }
++
++        return 0;
++}
++
+ static bool find_interrupt_in_endpoint(
+                 EFI_USB_IO_PROTOCOL *usb,
+                 uint8_t n_endpoints,
+@@ -259,6 +288,18 @@ static Pad *pad_free_slot(void) {
+         return NULL;
+ }
+ 
++static void xinput_send_led(Pad *pad) {
++        uint8_t report[] = { 0x01, 0x03, XINPUT_LED_PLAYER1_ON };
++        size_t len = sizeof(report);
++        uint32_t usb_status = 0;
++
++        if (!pad->out_endpoint)
++                return;
++
++        pad->led_err = pad->usb->UsbSyncInterruptTransfer(
++                        pad->usb, pad->out_endpoint, report, &len, XINPUT_OUT_TIMEOUT_MS, &usb_status);
++}
++
+ static void xinput_send_init(Pad *pad) {
+         /* wIndex 0, as xpad sends it. */
+         EFI_USB_DEVICE_REQUEST req = {
+@@ -337,6 +378,7 @@ static bool pad_claim(EFI_HANDLE handle) {
+         pad->endpoint = endpoint;
+         pad->interval = interval;
+         pad->max_packet = max_packet;
++        pad->out_endpoint = find_interrupt_out_endpoint(usb, iface.NumEndpoints);
+ 
+         xinput_send_init(pad);
+ 
+@@ -362,6 +404,7 @@ static bool pad_claim(EFI_HANDLE handle) {
+         }
+ 
+         pad->driven = true;
++        xinput_send_led(pad);
+ 
+         log_debug("Driving XInput pad %04x:%04x on endpoint %#x, %zu bytes every %zums.",
+                   dev.IdVendor, dev.IdProduct, endpoint, max_packet, interval);
+@@ -415,10 +458,18 @@ bool gamepad_init(void) {
+ }
+ 
+ size_t gamepad_poll(void) {
++        static unsigned n_polls = 0;
++
+         if (!key_event)
+                 return 0;
+ 
+         pads_prune();
++
++        if (++n_polls % KEEPALIVE_POLLS == 0)
++                FOREACH_ARRAY(pad, pads, MAX_PADS)
++                        if (pad->driven)
++                                xinput_send_led(pad);
++
+         return pads_scan();
+ }
+ 
+@@ -496,6 +547,10 @@ void gamepad_print_diagnostics(void) {
+                 printf("    endpoint %#x, %zu bytes every %zums\n", pad->endpoint, pad->max_packet, pad->interval);
+                 printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
+                 printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
++                if (pad->out_endpoint)
++                        printf_status(pad->led_err, "    LED/keepalive on endpoint %#x: %m\n", pad->out_endpoint);
++                else
++                        printf("    LED/keepalive: no OUT endpoint\n");
+                 printf("    callbacks %u, reports %u, last: status %#x, %zu bytes, %02x %02x %02x %02x\n",
+                        pad->n_callbacks, pad->n_reports, pad->last_usb_status, pad->last_length,
+                        pad->last_head[0], pad->last_head[1], pad->last_head[2], pad->last_head[3]);
+diff --git a/src/boot/textfb.c b/src/boot/textfb.c
+index 4103645..3e5d3ea 100644
+--- a/src/boot/textfb.c
++++ b/src/boot/textfb.c
+@@ -24,12 +24,11 @@ typedef struct {
+         uint8_t attr;
+ } Cell;
+ 
+-/* Mode 0 picks a scale per display; modes 1..FONT_SCALE_MAX force a scale everywhere, which is what
+- * the menu's existing console-mode key now cycles through. Higher modes mean a smaller font, i.e.
+- * more text, as with firmware text modes -- sd-boot's console-mode "max" picks the highest mode
+- * expecting the densest grid, and with the order the other way round it got 8x scaling. */
++/* Mode 0 picks a scale per display; mode N (1..FONT_SCALE_MAX) forces Nx scaling everywhere, which
++ * is what the menu's existing console-mode key cycles through. Mode number == scale keeps loader.conf
++ * readable ("console-mode 2" is 2x), at the price that console-mode "max" means the largest font. */
+ #define N_MODES (FONT_SCALE_MAX + 1)
+-#define MODE_TO_SCALE(mode) ((uint32_t) (FONT_SCALE_MAX + 1 - (mode)))
++#define MODE_TO_SCALE(mode) ((uint32_t) (mode))
+ 
+ typedef struct {
+         int32_t MaxMode;

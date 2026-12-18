@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ inputs, pkgs, ... }:
 {
   # nixpkgs.overlays = [
   # 	(final: prev: {
@@ -19,6 +19,7 @@
   # 	})
   # ];
 
+  nixpkgs.overlays = [ inputs.claude-code.overlays.default ];
   nixpkgs.config.allowUnfree = true;
 
   environment.systemPackages = [
@@ -40,6 +41,7 @@
       #pkgs.i2c-tools
       #pkgs.rustup
       pkgs.gh
+      pkgs.claude-code
     ];
 
   fonts.packages = [

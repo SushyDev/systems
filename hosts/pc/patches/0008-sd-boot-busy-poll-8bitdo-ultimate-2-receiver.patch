@@ -1,0 +1,202 @@
+From 38a5c2f7d0c1dc399feb11522850db8638c95e13 Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 02:05:35 +0200
+Subject: [PATCH] sd-boot: busy-poll the 8BitDo Ultimate 2 receiver while
+ waiting for input
+
+Once its pad is active the receiver streams ~230 reports a second and
+resets itself if the host does not keep up. Measured from Linux with
+libusb: fine when polled every 1 ms, dead after 12 s at 8 ms gaps and
+after 4 s at 16 ms. The firmware services async interrupt transfers off
+its own timer tick, which is evidently too slow: the status screen showed
+421 reports and then the device gone.
+
+So for this receiver no async transfer is set up. console_key_read()
+instead waits with CheckEvent() in a loop and reads the pad with
+UsbSyncInterruptTransfer() in between, for as long as such a pad is
+driven. Everything else still waits in WaitForEvent(). The first LED
+command now comes after two polls instead of three, so the pad is
+usable sooner.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/console.c | 27 +++++++++++++++++-
+ src/boot/gamepad.c | 70 ++++++++++++++++++++++++++++++++++++++--------
+ src/boot/gamepad.h |  6 ++++
+ 3 files changed, 91 insertions(+), 12 deletions(-)
+
+diff --git a/src/boot/console.c b/src/boot/console.c
+index d5a9db8..acba557 100644
+--- a/src/boot/console.c
++++ b/src/boot/console.c
+@@ -29,6 +29,28 @@ static void event_closep(EFI_EVENT *event) {
+         BS->CloseEvent(*event);
+ }
+ 
++/* WaitForEvent() equivalent that keeps reading busy-polled gamepads while it waits. CheckEvent()
++ * consumes a signal just like WaitForEvent() does, and runs the notify function of wait events
++ * such as ConIn's WaitForKey, so the callers see no difference. */
++static EFI_STATUS wait_busy_polling(EFI_EVENT *events, size_t n_events, size_t *ret_index) {
++        assert(events);
++        assert(ret_index);
++
++        for (;;) {
++                for (size_t i = 0; i < n_events; i++)
++                        if (BS->CheckEvent(events[i]) == EFI_SUCCESS) {
++                                *ret_index = i;
++                                return EFI_SUCCESS;
++                        }
++
++                /* A pad that went away stops wanting this; fall back to a plain wait. */
++                if (!gamepad_wants_busy_poll())
++                        return BS->WaitForEvent(n_events, events, ret_index);
++
++                gamepad_busy_poll();
++        }
++}
++
+ /*
+  * Reading input from the console sounds like an easy task to do, but thanks to broken
+  * firmware it is actually a nightmare.
+@@ -115,7 +137,10 @@ EFI_STATUS console_key_read(uint64_t *ret_key, uint64_t timeout_usec) {
+                         return log_error_status(err, "Error arming timer event: %m");
+ 
+                 (void) BS->SetWatchdogTimer(watchdog_timeout_sec, 0x10000, 0, NULL);
+-                err = BS->WaitForEvent(n_events, events, &index);
++                if (gamepad_wants_busy_poll())
++                        err = wait_busy_polling(events, n_events, &index);
++                else
++                        err = BS->WaitForEvent(n_events, events, &index);
+                 (void) BS->SetWatchdogTimer(watchdog_timeout_sec, 0x10000, 0, NULL);
+ 
+                 if (err != EFI_SUCCESS)
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index 9692750..728803a 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -78,6 +78,7 @@ typedef struct {
+         EFI_STATUS init_err, xfer_err;
+         bool init_skipped;
+         unsigned led_delay_polls;    /* polls left before the first LED command, 0 once sent */
++        bool busy_poll;              /* read by gamepad_busy_poll() rather than an async transfer */
+         uint32_t init_usb_status;
+         size_t interval, max_packet;
+         volatile uint32_t n_callbacks, n_reports;
+@@ -298,7 +299,11 @@ static bool pad_is_8bitdo_ultimate2(const Pad *pad) {
+         return pad->vid == 0x2dc8 && pad->pid == 0x310b;
+ }
+ 
+-#define LED_DELAY_POLLS_8BITDO 3U
++#define LED_DELAY_POLLS_8BITDO 2U
++
++/* Per sync read while busy-polling. Reports arrive every few ms, so this rarely runs out, and it
++ * bounds how long a key press on another input device can wait. */
++#define BUSY_POLL_TIMEOUT_MS 5U
+ 
+ static void xinput_send_led(Pad *pad) {
+         uint8_t report[] = { 0x01, 0x03, XINPUT_LED_PLAYER1_ON };
+@@ -399,14 +404,22 @@ static bool pad_claim(EFI_HANDLE handle) {
+ 
+         xinput_send_init(pad);
+ 
+-        pad->xfer_err = usb->UsbAsyncInterruptTransfer(
+-                        usb,
+-                        endpoint,
+-                        /* IsNewTransfer= */ true,
+-                        interval,
+-                        max_packet,
+-                        report_callback,
+-                        pad);
++        /* The firmware services async interrupt transfers off its own timer tick, which can be far
++         * slower than the endpoint's interval. This receiver streams ~230 reports a second and
++         * resets itself within seconds once the host falls behind (measured: fine at 1 ms polling,
++         * dead within 4-12 s at 8-16 ms), so poll it ourselves from console_key_read() instead. */
++        pad->busy_poll = pad_is_8bitdo_ultimate2(pad);
++        if (pad->busy_poll)
++                pad->xfer_err = EFI_SUCCESS;
++        else
++                pad->xfer_err = usb->UsbAsyncInterruptTransfer(
++                                usb,
++                                endpoint,
++                                /* IsNewTransfer= */ true,
++                                interval,
++                                max_packet,
++                                report_callback,
++                                pad);
+ 
+         /* Kept even on failure, so the status screen can show why. Not retried: pad_known() keeps
+          * the handle from being claimed again until it goes away. */
+@@ -504,6 +517,38 @@ EFI_EVENT gamepad_event(void) {
+         return key_event;
+ }
+ 
++bool gamepad_wants_busy_poll(void) {
++        FOREACH_ARRAY(pad, pads, MAX_PADS)
++                if (pad->driven && pad->busy_poll)
++                        return true;
++
++        return false;
++}
++
++void gamepad_busy_poll(void) {
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
++                if (!pad->driven || !pad->busy_poll)
++                        continue;
++
++                /* The device may have gone since the last 1 s prune; never call into a freed instance. */
++                if (!pad_present(pad)) {
++                        pad->driven = false;
++                        continue;
++                }
++
++                uint8_t buf[64];
++                size_t len = MIN(pad->max_packet, sizeof(buf));
++                uint32_t usb_status = 0;
++
++                EFI_STATUS err = pad->usb->UsbSyncInterruptTransfer(
++                                pad->usb, pad->endpoint, buf, &len, BUSY_POLL_TIMEOUT_MS, &usb_status);
++                if (err == EFI_SUCCESS)
++                        (void) report_callback(buf, len, pad, usb_status);
++                else if (err != EFI_TIMEOUT)
++                        pad->last_usb_status = usb_status;
++        }
++}
++
+ EFI_STATUS gamepad_read_key(uint64_t *ret_key) {
+         if (queue_head == queue_tail)
+                 return EFI_NOT_READY;
+@@ -523,7 +568,7 @@ EFI_STATUS gamepad_read_key(uint64_t *ret_key) {
+ void gamepad_shutdown(void) {
+         FOREACH_ARRAY(pad, pads, MAX_PADS) {
+                 /* Passing a null callback with IsNewTransfer false deregisters the transfer. */
+-                if (pad->driven && pad_present(pad))
++                if (pad->driven && !pad->busy_poll && pad_present(pad))
+                         (void) pad->usb->UsbAsyncInterruptTransfer(
+                                         pad->usb, pad->endpoint, /* IsNewTransfer= */ false, 0, 0, NULL, NULL);
+ 
+@@ -576,7 +621,10 @@ void gamepad_print_diagnostics(void) {
+                         printf("    init request: skipped (breaks this receiver)\n");
+                 else
+                         printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
+-                printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
++                if (pad->busy_poll)
++                        printf("    input: read by sd-boot itself (firmware polling too slow for it)\n");
++                else
++                        printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
+                 if (pad->led_delay_polls > 0)
+                         printf("    LED/keepalive: first command in %u s\n", pad->led_delay_polls);
+                 else if (pad->out_endpoint)
+diff --git a/src/boot/gamepad.h b/src/boot/gamepad.h
+index 97451fe..f36dafe 100644
+--- a/src/boot/gamepad.h
++++ b/src/boot/gamepad.h
+@@ -31,3 +31,9 @@ bool gamepad_describe(size_t i, uint16_t *ret_vid, uint16_t *ret_pid, const char
+ 
+ /* For the status screen: per-pad transfer state and every USB interface the firmware exposes. */
+ void gamepad_print_diagnostics(void);
++
++/* Some pads need their input endpoint read faster than the firmware services async transfers.
++ * While this is true, console_key_read() must call gamepad_busy_poll() in a loop instead of
++ * blocking in WaitForEvent(). */
++bool gamepad_wants_busy_poll(void);
++void gamepad_busy_poll(void);

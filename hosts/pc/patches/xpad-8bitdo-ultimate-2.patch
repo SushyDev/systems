@@ -1,0 +1,162 @@
+--- a/xpad.c	2026-10-04 01:50:59.295918796 +0200
++++ b/xpad.c	2026-10-04 01:51:39.798417424 +0200
+@@ -785,11 +785,31 @@
+ 	int pad_nr;			/* the order x360 pads were attached */
+ 	const char *name;		/* name of the device */
+ 	struct work_struct work;	/* init/remove device from callback */
++	struct delayed_work bitdo_led_work;	/* deferred LED, see xpad_send_led_command() */
++	unsigned long bitdo_ready;	/* jiffies from which LED commands may be sent */
++	int bitdo_led;			/* LED command waiting for bitdo_ready */
+ 	time64_t mode_btn_down_ts;
+ 	bool delay_init;		/* init packets should be delayed */
+ 	bool delayed_init_done;
+ };
+ 
++/*
++ * The 8BitDo Ultimate 2 Wireless receiver (2dc8:310b) works out at enumeration whether it is
++ * talking to an XInput host, and gives up -- drops off the bus and re-enumerates, sometimes as a
++ * Switch Pro Controller -- if its input endpoint is not being read continuously once the pad is
++ * active. Stock xpad only reads while the input device is open, so on a desktop where nothing holds
++ * it open the pad dropped every few seconds. It also forwards no pad input until it has had a player
++ * LED command, and it does not take the vendor "magic" request well. So for this receiver: input is
++ * read for as long as it is bound, the magic request is never sent, and the LED command waits
++ * until it has settled.
++ */
++#define XPAD_8BITDO_LED_DELAY_MS 1500
++static bool xpad_is_8bitdo_ultimate2(struct usb_xpad *xpad)
++{
++	return le16_to_cpu(xpad->udev->descriptor.idVendor) == 0x2dc8 &&
++	       le16_to_cpu(xpad->udev->descriptor.idProduct) == 0x310b;
++}
++
+ static int xpad_init_input(struct usb_xpad *xpad);
+ static void xpad_deinit_input(struct usb_xpad *xpad);
+ static int xpad_start_input(struct usb_xpad *xpad);
+@@ -1673,6 +1693,16 @@
+ 
+ 	command %= 16;
+ 
++	/*
++	 * The 8BitDo Ultimate 2 receiver only forwards pad input once it has had an LED command, but
++	 * must not get one right after enumeration: hold it back until the device has settled.
++	 */
++	if (xpad_is_8bitdo_ultimate2(xpad) && time_before(jiffies, xpad->bitdo_ready)) {
++		xpad->bitdo_led = command;
++		mod_delayed_work(system_wq, &xpad->bitdo_led_work, xpad->bitdo_ready - jiffies);
++		return;
++	}
++
+ 	guard(spinlock_irqsave)(&xpad->odata_lock);
+ 
+ 	switch (xpad->xtype) {
+@@ -1705,6 +1735,13 @@
+ 	xpad_try_sending_next_out_packet(xpad);
+ }
+ 
++static void xpad_bitdo_led_work(struct work_struct *work)
++{
++	struct usb_xpad *xpad = container_of(to_delayed_work(work), struct usb_xpad, bitdo_led_work);
++
++	xpad_send_led_command(xpad, xpad->bitdo_led);
++}
++
+ /*
+  * Light up the segment corresponding to the pad number on
+  * Xbox 360 Controllers.
+@@ -1779,6 +1816,7 @@
+ #else
+ static int xpad_led_probe(struct usb_xpad *xpad) { return 0; }
+ static void xpad_led_disconnect(struct usb_xpad *xpad) { }
++static void xpad_bitdo_led_work(struct work_struct *work) { }
+ #endif
+ 
+ static int xpad_start_input(struct usb_xpad *xpad)
+@@ -1795,7 +1833,7 @@
+ 			return error;
+ 		}
+ 	}
+-	if (xpad->xtype == XTYPE_XBOX360) {
++	if (xpad->xtype == XTYPE_XBOX360 && !xpad_is_8bitdo_ultimate2(xpad)) {
+ 		/*
+ 		 * Some third-party controllers Xbox 360-style controllers
+ 		 * require this message to finish initialization.
+@@ -1933,6 +1971,8 @@
+ {
+ 	if (xpad->input_created) {
+ 		xpad->input_created = false;
++		if (xpad_is_8bitdo_ultimate2(xpad))
++			xpad_stop_input(xpad);
+ 		xpad_led_disconnect(xpad);
+ 		input_unregister_device(xpad->dev);
+ 	}
+@@ -1961,7 +2001,7 @@
+ 
+ 	input_set_drvdata(input_dev, xpad);
+ 
+-	if (xpad->xtype != XTYPE_XBOX360W) {
++	if (xpad->xtype != XTYPE_XBOX360W && !xpad_is_8bitdo_ultimate2(xpad)) {
+ 		input_dev->open = xpad_open;
+ 		input_dev->close = xpad_close;
+ 	}
+@@ -2038,6 +2078,13 @@
+ 		goto err_disconnect_led;
+ 
+ 	xpad->input_created = true;
++
++	if (xpad_is_8bitdo_ultimate2(xpad)) {
++		error = xpad_start_input(xpad);
++		if (error)
++			dev_warn(&xpad->intf->dev, "cannot start reading input: %d\n", error);
++	}
++
+ 	return 0;
+ 
+ err_disconnect_led:
+@@ -2095,6 +2142,8 @@
+ 
+ 	xpad->packet_type = PKT_XB;
+ 	INIT_WORK(&xpad->work, xpad_presence_work);
++	INIT_DELAYED_WORK(&xpad->bitdo_led_work, xpad_bitdo_led_work);
++	xpad->bitdo_ready = jiffies + msecs_to_jiffies(XPAD_8BITDO_LED_DELAY_MS);
+ 
+ 	if (xpad->xtype == XTYPE_UNKNOWN) {
+ 		if (intf->cur_altsetting->desc.bInterfaceClass == USB_CLASS_VENDOR_SPEC) {
+@@ -2218,6 +2267,7 @@
+ 	return 0;
+ 
+ err_deinit_output:
++	cancel_delayed_work_sync(&xpad->bitdo_led_work);
+ 	xpad_deinit_output(xpad);
+ err_free_in_urb:
+ 	usb_free_urb(xpad->irq_in);
+@@ -2238,6 +2288,12 @@
+ 	xpad_deinit_input(xpad);
+ 
+ 	/*
++	 * After the LED device is gone (unregistering it switches the LED off, which can re-arm this)
++	 * and before the output URB it sends on is.
++	 */
++	cancel_delayed_work_sync(&xpad->bitdo_led_work);
++
++	/*
+ 	 * Now that both input device and LED device are gone we can
+ 	 * stop output URB.
+ 	 */
+@@ -2278,7 +2334,7 @@
+ 	} else {
+ 		guard(mutex)(&input->mutex);
+ 
+-		if (input_device_enabled(input))
++		if (input_device_enabled(input) || xpad_is_8bitdo_ultimate2(xpad))
+ 			xpad_stop_input(xpad);
+ 	}
+ 
+@@ -2298,7 +2354,7 @@
+ 
+ 	guard(mutex)(&input->mutex);
+ 
+-	if (input_device_enabled(input))
++	if (input_device_enabled(input) || xpad_is_8bitdo_ultimate2(xpad))
+ 		return xpad_start_input(xpad);
+ 
+ 	if (xpad->xtype == XTYPE_XBOXONE) {

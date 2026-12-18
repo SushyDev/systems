@@ -1,0 +1,478 @@
+From 4e870f5d26478ce6aa157e590267ee3ecf08d0bf Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 00:27:42 +0200
+Subject: [PATCH] sd-boot: fix font scale, gamepad hotplug and TV pick-up
+
+Font scale: textfb numbered its modes so that the highest mode was the
+largest font. sd-boot's console-mode "max" picks the highest mode
+expecting the densest grid, so it got 8x scaling (64x128 glyphs on a
+3440x1440 panel). Higher modes now mean smaller fonts, as with firmware
+text modes. The auto-scale target also moves from 100x28 to 120x45,
+which gives 2x on a 34" ultrawide and 3x on a 4K TV.
+
+Gamepad: wireless receivers such as the 8BitDo UM 2 only expose their
+XInput interface once the pad pairs; until then they sit as a vendor HID
+device. Pads were only looked for once, before the menu, so a pad
+switched on later was never seen. Pads are now rescanned on the
+existing one-second tick, and the wait event exists even with no pad
+present. Pads that went away are forgotten without calling into the
+USB I/O instance the firmware has already freed. The vendor init
+request xpad sends is now sent too, since some third-party pads do
+not report without it.
+
+Displays: the opt-in controller re-probe used to fire blindly every
+5 seconds, which blanks every working screen each time. It now fires
+when a gamepad appears, which is the hint that someone sat down at a TV
+that may have been off at POST, or on demand with F5 / gamepad Back.
+Back used to send ESC, which in the menu arms a reboot into firmware
+setup. With the timer gone, multigop-reconnect now defaults to on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/boot.c    |  16 +++++
+ src/boot/console.c |  24 ++++---
+ src/boot/console.h |   4 +-
+ src/boot/gamepad.c | 174 +++++++++++++++++++++++++++++++++++----------
+ src/boot/gamepad.h |   7 +-
+ src/boot/textfb.c  |  18 +++--
+ 6 files changed, 183 insertions(+), 60 deletions(-)
+
+diff --git a/src/boot/boot.c b/src/boot/boot.c
+index 17a466b..4d12ab0 100644
+--- a/src/boot/boot.c
++++ b/src/boot/boot.c
+@@ -966,6 +966,21 @@ static bool menu_run(
+                         new_mode = true;
+                         break;
+ 
++                /* Re-probe displays, for one that was off at POST (a TV switched on later). Forces the
++                 * graphics controllers to restart, so every screen blanks briefly. Gamepad Back. */
++                case KEYPRESS(0, SCAN_F5, 0):
++                        if (textfb_active())
++                                (void) textfb_poll(/* allow_reconnect= */ true);
++                        else if (config->multigop)
++                                (void) textfb_init();
++
++                        if (textfb_active())
++                                status = xasprintf("Displays re-probed, %zu found.", textfb_n_displays());
++                        else
++                                status = xstrdup16(u"Display re-probe unavailable (firmware console).");
++                        clear = true;
++                        break;
++
+                 case KEYPRESS(0, 0, 'f'):
+                 case KEYPRESS(0, 0, 'F'):
+                 case KEYPRESS(0, SCAN_F2, 0):     /* Most vendors. */
+@@ -1661,6 +1676,7 @@ static void config_load_defaults(Config *config, EFI_FILE *root_dir) {
+         *config = (Config) {
+                 .editor = true,
+                 .multigop = true,
++                .multigop_reconnect = true,
+                 .gamepad = true,
+                 .auto_entries = true,
+                 .auto_firmware = true,
+diff --git a/src/boot/console.c b/src/boot/console.c
+index e46ed5a..d8e51be 100644
+--- a/src/boot/console.c
++++ b/src/boot/console.c
+@@ -17,13 +17,10 @@
+ #define VERTICAL_MAX_OK 1080
+ #define VIEWPORT_RATIO 10
+ 
+-/* How often to look for displays that appeared after we started. */
+-#define DISPLAY_POLL_USEC UINT64_C(1000000)
+-/* Forcing a controller re-probe is disruptive, so do it on only every Nth poll. */
+-#define DISPLAY_RECONNECT_EVERY 5
++/* How often to look for displays and gamepads that appeared after we started. */
++#define DEVICE_POLL_USEC UINT64_C(1000000)
+ 
+ static bool display_reconnect_enabled = false;
+-static uint64_t poll_count = 0;
+ 
+ void console_set_display_reconnect(bool enable) {
+         display_reconnect_enabled = enable;
+@@ -109,10 +106,11 @@ EFI_STATUS console_key_read(uint64_t *ret_key, uint64_t timeout_usec) {
+                 uint64_t watchdog_timeout_sec = 5 * 60,
+                        watchdog_ping_usec = watchdog_timeout_sec / 2 * 1000 * 1000;
+ 
+-                /* While we own the console, wake up every second so a display that was asleep when
+-                 * sd-boot started still gets picked up without the user having to press anything. */
+-                uint64_t tick_usec = textfb_active() ?
+-                                MIN(watchdog_ping_usec, DISPLAY_POLL_USEC) : watchdog_ping_usec;
++                /* While we own the console or watch for gamepads, wake up every second so a display
++                 * that was asleep when sd-boot started, or a pad switched on later, still gets picked
++                 * up without the user having to press anything. */
++                uint64_t tick_usec = textfb_active() || pad_event ?
++                                MIN(watchdog_ping_usec, DEVICE_POLL_USEC) : watchdog_ping_usec;
+ 
+                 /* SetTimer expects 100ns units for some reason. */
+                 err = BS->SetTimer(
+@@ -133,9 +131,13 @@ EFI_STATUS console_key_read(uint64_t *ret_key, uint64_t timeout_usec) {
+                 if (timer != events[index])
+                         break;
+ 
+-                /* The EFI timer fired instead. */
++                /* The EFI timer fired instead. A pad that just woke up is the best hint we get that
++                 * someone sat down in front of a display that may have been off at POST (the TV
++                 * case), so that is when the disruptive controller re-probe is worth doing. Doing it
++                 * blindly on a timer would blank every working display each time. */
++                bool new_pad = pad_event && gamepad_poll() > 0;
+                 if (textfb_active())
+-                        (void) textfb_poll(display_reconnect_enabled && ++poll_count % DISPLAY_RECONNECT_EVERY == 0);
++                        (void) textfb_poll(display_reconnect_enabled && new_pad);
+ 
+                 /* If this was just a watchdog or display-poll tick, loop again. */
+                 if (timeout_usec == UINT64_MAX)
+diff --git a/src/boot/console.h b/src/boot/console.h
+index dd9fa77..f4630c5 100644
+--- a/src/boot/console.h
++++ b/src/boot/console.h
+@@ -38,6 +38,6 @@ EFI_STATUS console_query_mode(size_t *x_max, size_t *y_max);
+ EFI_STATUS query_screen_resolution(uint32_t *ret_width, uint32_t *ret_height);
+ void cmdline_append_console(char16_t **cmdline);
+ 
+-/* Opt in to forcing a display-controller re-probe during key waits (loader.conf
+- * multigop-reconnect). Disruptive, so off unless asked for. */
++/* Whether a gamepad appearing may force a display-controller re-probe (loader.conf
++ * multigop-reconnect, on by default). Blanks every display briefly, so it is event-driven only. */
+ void console_set_display_reconnect(bool enable);
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index 2b6b5ac..bc8880d 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -45,7 +45,16 @@
+ #define MAX_PADS 4
+ #define KEY_QUEUE_SIZE 16
+ 
++/* Vendor IN request that xpad sends to every XInput pad before reading it. Some third-party pads
++ * (8BitDo receivers among them) do not start reporting until they have seen it. */
++#define XINPUT_INIT_REQUEST_TYPE 0xc1U /* device-to-host | vendor | interface */
++#define XINPUT_INIT_REQUEST      0x01U
++#define XINPUT_INIT_VALUE        0x0100U
++#define XINPUT_INIT_LENGTH       20U
++#define XINPUT_INIT_TIMEOUT_MS   25U
++
+ typedef struct {
++        EFI_HANDLE handle;           /* NULL marks a free slot */
+         EFI_USB_IO_PROTOCOL *usb;
+         uint8_t endpoint;
+         uint16_t vid, pid;
+@@ -54,6 +63,8 @@ typedef struct {
+         uint16_t prev_buttons;
+ } Pad;
+ 
++/* Slots never move: a driven pad's slot is the context pointer the firmware hands back to
++ * report_callback(), so compacting the array would point live callbacks at the wrong pad. */
+ static Pad pads[MAX_PADS];
+ static size_t n_pads = 0;
+ 
+@@ -90,8 +101,9 @@ static uint64_t button_to_key(uint16_t button) {
+         case PAD_START:
+                 return KEYPRESS(0, 0, '\r');
+         case PAD_B:
+-        case PAD_BACK:
+                 return KEYPRESS(0, SCAN_ESC, 0);
++        case PAD_BACK:
++                return KEYPRESS(0, SCAN_F5, 0); /* re-probe displays, e.g. after switching the TV on */
+         case PAD_X:
+                 return KEYPRESS(0, 0, 'e'); /* edit the command line */
+         case PAD_Y:
+@@ -195,8 +207,61 @@ static bool find_interrupt_in_endpoint(
+         return false;
+ }
+ 
++/* A pad can vanish under us: an 8BitDo receiver re-enumerates every time its pad connects or
++ * sleeps, and UsbBusDxe then frees the USB I/O instance we are holding. HandleProtocol validates
++ * the handle against the firmware's own handle database, so this is safe on a stale one. */
++static bool pad_present(const Pad *pad) {
++        EFI_USB_IO_PROTOCOL *usb = NULL;
++
++        assert(pad);
++
++        return pad->handle &&
++                BS->HandleProtocol(pad->handle, MAKE_GUID_PTR(EFI_USB_IO_PROTOCOL), (void **) &usb) == EFI_SUCCESS &&
++                usb == pad->usb;
++}
++
++static bool pad_known(EFI_HANDLE handle) {
++        FOREACH_ARRAY(pad, pads, MAX_PADS)
++                if (pad->handle == handle)
++                        return true;
++
++        return false;
++}
++
++static Pad *pad_free_slot(void) {
++        FOREACH_ARRAY(pad, pads, MAX_PADS)
++                if (!pad->handle)
++                        return pad;
++
++        return NULL;
++}
++
++static void xinput_send_init(EFI_USB_IO_PROTOCOL *usb, uint8_t interface_number) {
++        EFI_USB_DEVICE_REQUEST req = {
++                .RequestType = XINPUT_INIT_REQUEST_TYPE,
++                .Request = XINPUT_INIT_REQUEST,
++                .Value = XINPUT_INIT_VALUE,
++                .Index = interface_number,
++                .Length = XINPUT_INIT_LENGTH,
++        };
++        uint8_t buf[XINPUT_INIT_LENGTH] = {};
++        uint32_t usb_status = 0;
++
++        /* Genuine pads stall this, which is fine -- xpad ignores the result too. */
++        EFI_STATUS err = usb->UsbControlTransfer(
++                        usb, &req, EfiUsbDataIn, XINPUT_INIT_TIMEOUT_MS, buf, sizeof(buf), &usb_status);
++        if (err != EFI_SUCCESS)
++                log_debug_status(err, "XInput init request not accepted (USB status %#x), continuing: %m",
++                                 usb_status);
++}
++
++/* Returns true if this handle became a pad we are now driving. */
+ static bool pad_claim(EFI_HANDLE handle) {
+-        if (n_pads >= MAX_PADS)
++        if (pad_known(handle))
++                return false;
++
++        Pad *pad = pad_free_slot();
++        if (!pad)
+                 return false;
+ 
+         EFI_USB_IO_PROTOCOL *usb = NULL;
+@@ -220,7 +285,6 @@ static bool pad_claim(EFI_HANDLE handle) {
+         EFI_USB_DEVICE_DESCRIPTOR dev = {};
+         (void) usb->UsbGetDeviceDescriptor(usb, &dev);
+ 
+-        Pad *pad = pads + n_pads;
+         *pad = (Pad) {
+                 .usb = usb,
+                 .vid = dev.IdVendor,
+@@ -233,19 +297,23 @@ static bool pad_claim(EFI_HANDLE handle) {
+                  * screen can say what was found instead of silently ignoring it. */
+                 log_debug("USB %04x:%04x is a GIP pad, which this build does not drive.",
+                           dev.IdVendor, dev.IdProduct);
++                pad->handle = handle;
+                 n_pads++;
+-                return true;
++                return false;
+         }
+ 
+         uint8_t endpoint;
+         size_t interval, max_packet;
+         if (!find_interrupt_in_endpoint(usb, iface.NumEndpoints, &endpoint, &interval, &max_packet)) {
+                 log_debug("USB %04x:%04x has no interrupt IN endpoint, ignoring.", dev.IdVendor, dev.IdProduct);
++                *pad = (Pad) {};
+                 return false;
+         }
+ 
+         pad->endpoint = endpoint;
+ 
++        xinput_send_init(usb, iface.InterfaceNumber);
++
+         EFI_STATUS err = usb->UsbAsyncInterruptTransfer(
+                         usb,
+                         endpoint,
+@@ -257,9 +325,11 @@ static bool pad_claim(EFI_HANDLE handle) {
+         if (err != EFI_SUCCESS) {
+                 log_debug_status(err, "Cannot start interrupt transfer for USB %04x:%04x: %m",
+                                  dev.IdVendor, dev.IdProduct);
++                *pad = (Pad) {};
+                 return false;
+         }
+ 
++        pad->handle = handle;
+         pad->driven = true;
+         n_pads++;
+ 
+@@ -268,36 +338,58 @@ static bool pad_claim(EFI_HANDLE handle) {
+         return true;
+ }
+ 
+-bool gamepad_init(void) {
+-        if (n_pads > 0)
+-                return true;
++/* Forgets pads whose USB device went away. The firmware tore their transfers down along with the
++ * device, so there is nothing to cancel -- and nothing safe to call into. */
++static void pads_prune(void) {
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
++                if (!pad->handle || pad_present(pad))
++                        continue;
+ 
++                log_debug("USB %04x:%04x went away.", pad->vid, pad->pid);
++                *pad = (Pad) {};
++                n_pads--;
++        }
++}
++
++static size_t pads_scan(void) {
+         _cleanup_free_ EFI_HANDLE *handles = NULL;
+-        size_t n_handles = 0;
++        size_t n_handles = 0, added = 0;
+ 
+-        EFI_STATUS err = BS->LocateHandleBuffer(
+-                        ByProtocol, MAKE_GUID_PTR(EFI_USB_IO_PROTOCOL), NULL, &n_handles, &handles);
+-        if (err != EFI_SUCCESS) {
+-                log_debug_status(err, "No USB I/O protocol handles, no gamepad support: %m");
+-                return false;
+-        }
++        if (BS->LocateHandleBuffer(
++                        ByProtocol, MAKE_GUID_PTR(EFI_USB_IO_PROTOCOL), NULL, &n_handles, &handles) != EFI_SUCCESS)
++                return 0;
++
++        for (size_t i = 0; i < n_handles; i++)
++                if (pad_claim(handles[i]))
++                        added++;
++
++        return added;
++}
+ 
+-        err = BS->CreateEvent(/* Type= */ 0, /* NotifyTpl= */ 0, NULL, NULL, &key_event);
++bool gamepad_init(void) {
++        if (key_event)
++                return true;
++
++        /* Created even with no pad present: a wireless receiver typically only exposes its XInput
++         * interface once the pad is switched on, which may well be after the menu is up. Keeping the
++         * event around lets gamepad_poll() adopt such a pad into the wait set console_key_read()
++         * already has. */
++        EFI_STATUS err = BS->CreateEvent(/* Type= */ 0, /* NotifyTpl= */ 0, NULL, NULL, &key_event);
+         if (err != EFI_SUCCESS) {
+                 log_debug_status(err, "Cannot create gamepad event: %m");
+                 return false;
+         }
+ 
+-        for (size_t i = 0; i < n_handles; i++)
+-                (void) pad_claim(handles[i]);
++        (void) pads_scan();
++        return true;
++}
+ 
+-        if (n_pads == 0) {
+-                BS->CloseEvent(key_event);
+-                key_event = NULL;
+-                return false;
+-        }
++size_t gamepad_poll(void) {
++        if (!key_event)
++                return 0;
+ 
+-        return true;
++        pads_prune();
++        return pads_scan();
+ }
+ 
+ EFI_EVENT gamepad_event(void) {
+@@ -321,14 +413,13 @@ EFI_STATUS gamepad_read_key(uint64_t *ret_key) {
+ }
+ 
+ void gamepad_shutdown(void) {
+-        FOREACH_ARRAY(pad, pads, n_pads) {
+-                if (!pad->driven)
+-                        continue;
+-
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
+                 /* Passing a null callback with IsNewTransfer false deregisters the transfer. */
+-                (void) pad->usb->UsbAsyncInterruptTransfer(
+-                                pad->usb, pad->endpoint, /* IsNewTransfer= */ false, 0, 0, NULL, NULL);
+-                pad->driven = false;
++                if (pad->driven && pad_present(pad))
++                        (void) pad->usb->UsbAsyncInterruptTransfer(
++                                        pad->usb, pad->endpoint, /* IsNewTransfer= */ false, 0, 0, NULL, NULL);
++
++                *pad = (Pad) {};
+         }
+ 
+         n_pads = 0;
+@@ -345,15 +436,20 @@ size_t gamepad_n_devices(void) {
+ }
+ 
+ bool gamepad_describe(size_t i, uint16_t *ret_vid, uint16_t *ret_pid, const char **ret_kind) {
+-        if (i >= n_pads)
+-                return false;
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
++                if (!pad->handle)
++                        continue;
++                if (i-- > 0)
++                        continue;
+ 
+-        if (ret_vid)
+-                *ret_vid = pads[i].vid;
+-        if (ret_pid)
+-                *ret_pid = pads[i].pid;
+-        if (ret_kind)
+-                *ret_kind = pads[i].kind;
++                if (ret_vid)
++                        *ret_vid = pad->vid;
++                if (ret_pid)
++                        *ret_pid = pad->pid;
++                if (ret_kind)
++                        *ret_kind = pad->kind;
++                return true;
++        }
+ 
+-        return true;
++        return false;
+ }
+diff --git a/src/boot/gamepad.h b/src/boot/gamepad.h
+index f58d001..78e94ed 100644
+--- a/src/boot/gamepad.h
++++ b/src/boot/gamepad.h
+@@ -9,7 +9,12 @@
+ 
+ bool gamepad_init(void);
+ 
+-/* Signalled when a button press is waiting; add it to a WaitForEvent() set. NULL if no pad. */
++/* Forgets pads that went away and adopts ones that appeared. Returns how many pads it started
++ * driving, so the caller can treat a pad being switched on as a sign someone is about. */
++size_t gamepad_poll(void);
++
++/* Signalled when a button press is waiting; add it to a WaitForEvent() set. NULL unless
++ * gamepad_init() succeeded, whether or not a pad is currently present. */
+ EFI_EVENT gamepad_event(void);
+ 
+ /* Pops one translated key press. EFI_NOT_READY if nothing is queued. */
+diff --git a/src/boot/textfb.c b/src/boot/textfb.c
+index 3438ee9..4103645 100644
+--- a/src/boot/textfb.c
++++ b/src/boot/textfb.c
+@@ -7,10 +7,11 @@
+ #include "textfb.h"
+ #include "util.h"
+ 
+-/* Aim for roughly this much text; the font is upscaled by whatever integer factor gets closest, so
+- * a 1080p TV and a 1440p monitor end up with similar apparent text size. */
+-#define TARGET_COLS 100
+-#define TARGET_ROWS 28
++/* Aim for at least this much text; the font is upscaled by the largest integer factor that still
++ * fits it. Picked so a 34" 3440x1440 desk monitor lands on 16x32 glyphs (2x) and a 4K TV on 24x48
++ * (3x) -- the earlier 100x28 target put the ultrawide at 3x, which is huge at desk distance. */
++#define TARGET_COLS 120
++#define TARGET_ROWS 45
+ 
+ #define FONT_SCALE_MAX 8
+ 
+@@ -23,9 +24,12 @@ typedef struct {
+         uint8_t attr;
+ } Cell;
+ 
+-/* Mode 0 picks a scale per display; modes 1..FONT_SCALE_MAX force that scale everywhere, which is
+- * what the menu's existing console-mode key now cycles through. */
++/* Mode 0 picks a scale per display; modes 1..FONT_SCALE_MAX force a scale everywhere, which is what
++ * the menu's existing console-mode key now cycles through. Higher modes mean a smaller font, i.e.
++ * more text, as with firmware text modes -- sd-boot's console-mode "max" picks the highest mode
++ * expecting the densest grid, and with the order the other way round it got 8x scaling. */
+ #define N_MODES (FONT_SCALE_MAX + 1)
++#define MODE_TO_SCALE(mode) ((uint32_t) (FONT_SCALE_MAX + 1 - (mode)))
+ 
+ typedef struct {
+         int32_t MaxMode;
+@@ -109,7 +113,7 @@ static void ensure_cell_buf(void) {
+ static uint32_t scale_for(const GopDisplay *d, int32_t mode) {
+         assert(d);
+ 
+-        uint32_t scale = mode == 0 ? auto_scale(d) : (uint32_t) mode;
++        uint32_t scale = mode == 0 ? auto_scale(d) : MODE_TO_SCALE(mode);
+ 
+         while (scale > 1 &&
+                (d->width / (FONT_WIDTH * scale) < MIN_COLS ||
