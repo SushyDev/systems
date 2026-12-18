@@ -1,5 +1,30 @@
 {
   "nodes": {
+    "caf": {
+      "inputs": {
+        "nix-darwin": "nix-darwin",
+        "nixpkgs": [
+          "devos-host",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "nix/host",
+        "lastModified": 1796425530,
+        "narHash": "sha256-N7NG92+0Rtg06e1UNrOgHFPHWeX5mekGef9WXecx9bo=",
+        "owner": "SushyDev",
+        "repo": "coding_agent_framework",
+        "rev": "06f675fff4383b50ce2fb8f5431d495e0eed882c",
+        "type": "github"
+      },
+      "original": {
+        "dir": "nix/host",
+        "owner": "SushyDev",
+        "repo": "coding_agent_framework",
+        "rev": "06f675fff4383b50ce2fb8f5431d495e0eed882c",
+        "type": "github"
+      }
+    },
     "claude-code": {
       "inputs": {
         "nixpkgs": "nixpkgs",
@@ -82,15 +107,41 @@
     },
     "devos": {
       "locked": {
-        "lastModified": 1795661324,
-        "narHash": "sha256-fwL0yruzlNlGq805JhnMDlO4AF2SUu6pE9lHs87YmR8=",
+        "lastModified": 1796425519,
+        "narHash": "sha256-qSuds+WZLsUdBMVc0dTOQj2Ugewf/2qjFvye7bFhlCs=",
         "ref": "refs/heads/main",
-        "rev": "b562bf6cc97cf44a3d2f1b555015751605258a18",
-        "revCount": 456,
+        "rev": "58e5e719f722e19c44b4be3cad950b2426fec4fb",
+        "revCount": 618,
         "type": "git",
         "url": "file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos"
       },
       "original": {
+        "type": "git",
+        "url": "file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos"
+      }
+    },
+    "devos-host": {
+      "inputs": {
+        "caf": "caf",
+        "nix-darwin": [
+          "devos-host",
+          "caf",
+          "nix-darwin"
+        ],
+        "nixpkgs": "nixpkgs_3"
+      },
+      "locked": {
+        "dir": "nix/host",
+        "lastModified": 1796496233,
+        "narHash": "sha256-JUtibc5idulSDYequov9BQh0vF5eLwHkRmkET1mpvME=",
+        "ref": "refs/heads/main",
+        "rev": "3b8121e88cdbfa05db79607b3025943a4e3bfc68",
+        "revCount": 657,
+        "type": "git",
+        "url": "file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos"
+      },
+      "original": {
+        "dir": "nix/host",
         "type": "git",
         "url": "file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos"
       }
@@ -270,20 +321,21 @@
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
+          "devos-host",
+          "caf",
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1786845137,
-        "narHash": "sha256-oQFip+v0luP8NIxJzmiW4Wu8bILsbFWom5l0zonl8hQ=",
+        "lastModified": 1795747999,
+        "narHash": "sha256-VTPsIOYem/zQCO1QF3cpa4pLg2EoexjX5R1u3fs3L4k=",
         "owner": "nix-darwin",
         "repo": "nix-darwin",
-        "rev": "4cff07de74b50e64bdd68cd4e722ab5b6b35ee48",
+        "rev": "594c680c429be020d7130cc2b17d43c4760d17c7",
         "type": "github"
       },
       "original": {
         "owner": "nix-darwin",
-        "ref": "master",
         "repo": "nix-darwin",
         "type": "github"
       }
@@ -306,6 +358,27 @@
         "owner": "sushydev",
         "ref": "main",
         "repo": "nix-darwin-apps",
+        "type": "github"
+      }
+    },
+    "nix-darwin_2": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1786845137,
+        "narHash": "sha256-oQFip+v0luP8NIxJzmiW4Wu8bILsbFWom5l0zonl8hQ=",
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "rev": "4cff07de74b50e64bdd68cd4e722ab5b6b35ee48",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-darwin",
+        "ref": "master",
+        "repo": "nix-darwin",
         "type": "github"
       }
     },
@@ -418,6 +491,22 @@
     },
     "nixpkgs_3": {
       "locked": {
+        "lastModified": 1794495034,
+        "narHash": "sha256-E0hYoioqUtM2XmPPvYYpJgdADF5AW9oOoPSEiM9dTHQ=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "2074cc672349f14240fb7ea90d509e0b643e9dd4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "2074cc672349f14240fb7ea90d509e0b643e9dd4",
+        "type": "github"
+      }
+    },
+    "nixpkgs_4": {
+      "locked": {
         "lastModified": 1790323409,
         "narHash": "sha256-VVTPf+Hyd5ebpjBMHmrLMSBIeW6ls48Bqtosj7CNKLA=",
         "owner": "nixos",
@@ -460,14 +549,15 @@
         "claude-code": "claude-code",
         "determinate": "determinate",
         "devos": "devos",
+        "devos-host": "devos-host",
         "disko": "disko",
         "dotfiles": "dotfiles",
         "home-manager": "home-manager",
-        "nix-darwin": "nix-darwin",
+        "nix-darwin": "nix-darwin_2",
         "nix-darwin-apps": "nix-darwin-apps",
         "nix-plist-manager": "nix-plist-manager",
         "nixos-sheng": "nixos-sheng",
-        "nixpkgs": "nixpkgs_3",
+        "nixpkgs": "nixpkgs_4",
         "plasma-manager": "plasma-manager",
         "sops-nix": "sops-nix"
       }

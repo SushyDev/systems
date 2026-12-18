@@ -16,6 +16,7 @@ in
     ./security.nix
     ./services.nix
     ./k3s.nix
+    ./caf-host.nix
 
     ./system/default.nix
     ../../modules/shared/fonts.nix
