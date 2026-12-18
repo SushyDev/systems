@@ -1,0 +1,81 @@
+From ca798318a79e404c4df6c82a2719fdabfb9f8def Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 01:21:09 +0200
+Subject: [PATCH] sd-boot: skip XInput init and LED for the 8BitDo Ultimate 2
+
+The 8BitDo Ultimate 2 Wireless receiver (2dc8:310b) locks up a few
+seconds after it gets the vendor init request, and it can do the same
+after a player LED command sent soon after enumeration: it stops
+responding to the host and resets off the bus, dropping the pad.
+Bisected on the device with libusb: interrupt polling alone kept it up,
+the init request killed it every time, and an early LED command
+correlated with the remaining drops. It reports fine without either, so
+this receiver gets neither. The status screen says so.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/gamepad.c | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index 4e99b88..e34fcfe 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -76,6 +76,7 @@ typedef struct {
+         /* Diagnostics for the status screen: there is no other way to see on real hardware where
+          * the chain from firmware to key press breaks. */
+         EFI_STATUS init_err, xfer_err;
++        bool init_skipped;
+         uint32_t init_usb_status;
+         size_t interval, max_packet;
+         volatile uint32_t n_callbacks, n_reports;
+@@ -288,12 +289,19 @@ static Pad *pad_free_slot(void) {
+         return NULL;
+ }
+ 
++/* The 8BitDo Ultimate 2 Wireless receiver locks up a few seconds after it gets the vendor init
++ * request, or a player LED command soon after enumeration: it stops responding and resets off the
++ * bus, dropping the pad. It reports fine without either, so it gets neither. */
++static bool pad_is_8bitdo_ultimate2(const Pad *pad) {
++        return pad->vid == 0x2dc8 && pad->pid == 0x310b;
++}
++
+ static void xinput_send_led(Pad *pad) {
+         uint8_t report[] = { 0x01, 0x03, XINPUT_LED_PLAYER1_ON };
+         size_t len = sizeof(report);
+         uint32_t usb_status = 0;
+ 
+-        if (!pad->out_endpoint)
++        if (!pad->out_endpoint || pad_is_8bitdo_ultimate2(pad))
+                 return;
+ 
+         pad->led_err = pad->usb->UsbSyncInterruptTransfer(
+@@ -301,6 +309,11 @@ static void xinput_send_led(Pad *pad) {
+ }
+ 
+ static void xinput_send_init(Pad *pad) {
++        if (pad_is_8bitdo_ultimate2(pad)) {
++                pad->init_skipped = true;
++                return;
++        }
++
+         /* wIndex 0, as xpad sends it. */
+         EFI_USB_DEVICE_REQUEST req = {
+                 .RequestType = XINPUT_INIT_REQUEST_TYPE,
+@@ -545,9 +558,14 @@ void gamepad_print_diagnostics(void) {
+                 printf("  pad %04x:%04x %s, %ls\n", pad->vid, pad->pid, pad->kind,
+                        pad_present(pad) ? u"present" : u"GONE");
+                 printf("    endpoint %#x, %zu bytes every %zums\n", pad->endpoint, pad->max_packet, pad->interval);
+-                printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
++                if (pad->init_skipped)
++                        printf("    init request: skipped (breaks this receiver)\n");
++                else
++                        printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
+                 printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
+-                if (pad->out_endpoint)
++                if (pad_is_8bitdo_ultimate2(pad))
++                        printf("    LED/keepalive: skipped (breaks this receiver)\n");
++                else if (pad->out_endpoint)
+                         printf_status(pad->led_err, "    LED/keepalive on endpoint %#x: %m\n", pad->out_endpoint);
+                 else
+                         printf("    LED/keepalive: no OUT endpoint\n");

@@ -21,6 +21,16 @@
 - macro: pulsar_fvs_mount
   condition: (proc.exepath startswith "/dev/shm/fvs/")
 
+# devos (the owner's own agent runner, an Erlang app run as uid 1000 on the
+# host) unpacks its launcher into /tmp/devos-vm-<pid>/devos_launcher_<n>/ and
+# runs it from there. Only that exact path, from that parent, as that user.
+- macro: pulsar_devos_launcher
+  condition: >
+    (container.id = host
+    and user.uid = 1000
+    and proc.pname = erl_child_setup
+    and proc.exepath glob "/tmp/devos-vm-*/devos_launcher_*/devos-launcher")
+
 - rule: Binary executed from temp or cache directory
   desc: >
     StyleSmuggler drops its second stage into a temporary or cache directory and
@@ -29,6 +39,7 @@
   condition: >
     spawned_process
     and not pulsar_fvs_mount
+    and not pulsar_devos_launcher
     and (proc.exepath startswith "/tmp/"
     or proc.exepath startswith "/var/tmp/"
     or proc.exepath startswith "/dev/shm/"

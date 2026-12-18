@@ -6,7 +6,6 @@
 
       systemd-boot = {
         enable = true;
-        consoleMode = "max";
         configurationLimit = 5;
         windows = {
           "tiny-11-pro" = {

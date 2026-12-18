@@ -1,14 +1,23 @@
 # pc acts as a Nix build machine for sheng (Xiaomi Pad 6S Pro, aarch64).
 #
 # sheng runs CONFIG_DRM_MSM=y, so every display-driver change is a full kernel
-# rebuild -- roughly twenty minutes on its eight cores.  pc has 24.
+# rebuild.  pc has 24 cores to sheng's 8.
 #
-# Deliberately emulation, NOT cross-compilation.  A cross-built kernel is a
-# different derivation with a different store path than a natively-built one,
-# so going cross would mean the tablet could no longer build its own kernel at
-# all -- it would have to emulate x86_64 to do it.  Emulating aarch64 here
-# keeps the derivation identical, so either machine can build it and the
-# tablet stays a working fallback when pc is off.
+# NOTE: aarch64 emulation was measured and is NOT worth using for this.
+#
+#   sheng, 8 native aarch64 cores : ~17 min for a full kernel
+#   pc, 24 emulated cores         : >70 min, killed unfinished
+#
+# qemu-user's per-core penalty on a kernel build is large enough that 24
+# emulated cores lose to 8 native ones.  sheng therefore has
+# nix.distributedBuilds = false and does not use this machine as an
+# aarch64 builder; see modules/build-cache.nix there.
+#
+# binfmt is left enabled because it is cheap and useful for one-off aarch64
+# work, but the way to actually make pc fast for sheng is cross-compilation
+# -- a native x86_64 compiler emitting aarch64, no emulation -- which is a
+# different derivation that only an x86_64 machine can build.  That is
+# prepared in sheng's overlay.nix as shengKernelCross but not yet wired up.
 { pkgs, ... }:
 {
   # Lets pc build aarch64-linux derivations; nix picks this up as an

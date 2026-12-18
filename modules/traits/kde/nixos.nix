@@ -22,4 +22,6 @@
     pkgs.kdePackages.kinfocenter
     pkgs.kdePackages.gwenview
   ];
+
+  programs.kdeconnect.enable = true;
 }

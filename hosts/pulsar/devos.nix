@@ -26,4 +26,14 @@
       tokenFile = config.sops.secrets."devos/cloudflared_token".path;
     };
   };
+
+  # caf, the framework's run user, with its own PostgreSQL on a socket only. The key's private half
+  # is ~/.ssh/caf_framework; no WireGuard, since pulsar is the hub.
+  services.caf-host = {
+    enable = true;
+    authorizedKeyFile = ./keys/framework.pub;
+    uid = 450;
+    gid = 450;
+    postgres.enable = true;
+  };
 }

@@ -75,6 +75,10 @@
 
     # The Bentix development OS: its NixOS module, from its main checkout on pulsar.
     devos.url = "git+file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos";
+
+    # The devos pool host (the caf user and its PostgreSQL), from the same checkout. It keeps its
+    # own nixpkgs pin on purpose, so caf's toolchain matches devenv's store paths.
+    devos-host.url = "git+file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos?dir=nix/host";
   };
 
   outputs =
@@ -110,12 +114,18 @@
       nixosConfigurations = {
         pc = nixpkgs.lib.nixosSystem {
           inherit specialArgs;
-          modules = [ ./hosts/pc/configuration.nix ];
+          modules = [
+            inputs.devos-host.nixosModules.devos-host
+            ./hosts/pc/configuration.nix
+          ];
         };
 
         pulsar = nixpkgs.lib.nixosSystem {
           inherit specialArgs;
-          modules = [ ./hosts/pulsar/configuration.nix ];
+          modules = [
+            inputs.devos-host.nixosModules.devos-host
+            ./hosts/pulsar/configuration.nix
+          ];
         };
 
         # Xiaomi Pad 6S Pro. shengSystem pins aarch64-linux, adds the sheng overlay,

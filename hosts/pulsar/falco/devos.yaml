@@ -1,0 +1,39 @@
+# Upstream rules that devos trips during its own test runs.
+#
+# devos is the owner's own program: an Erlang app run as uid 1000 (sushy) on
+# the host, never in a container. Its test suite bootstraps throwaway Postgres
+# clusters and probes symlink escapes, which upstream rules report ~1600 times
+# a day. Each exception below is pinned to the host, uid 1000, and the exact
+# devos process shape, so the same behaviour from anything else still alerts.
+#
+# Loaded after /etc/falco/falco_rules.yaml (rules_files order), which these
+# override.
+
+# initdb runs `postgres --single` and postgres spawns sh; devos (an Erlang
+# port, hence erl_child_setup somewhere up the tree) is what runs initdb.
+- macro: pulsar_devos_initdb_shell
+  condition: >
+    (container.id = host
+    and user.uid = 1000
+    and proc.pname = postgres
+    and proc.pcmdline startswith "postgres --single"
+    and proc.aname = erl_child_setup)
+
+- rule: Run shell untrusted
+  condition: and not pulsar_devos_initdb_shell
+  override:
+    condition: append
+
+# The devos sandbox tests link /tmp/caf-<pid>/t<n>/drafts/escape -> /etc to
+# prove a draft cannot escape its directory.
+- macro: pulsar_devos_escape_probe
+  condition: >
+    (container.id = host
+    and user.uid = 1000
+    and proc.name = beam.smp
+    and evt.arg.linkpath glob "/tmp/caf-*/drafts/escape")
+
+- rule: Create Symlink Over Sensitive Files
+  condition: and not pulsar_devos_escape_probe
+  override:
+    condition: append

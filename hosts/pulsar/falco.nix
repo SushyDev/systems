@@ -26,6 +26,8 @@ let
       ${pkgs.gnused}/bin/sed 's/^/    /' ${./falco/magento-webshell.yaml}
       echo '  pulsar-wordpress-webshell.yaml: |'
       ${pkgs.gnused}/bin/sed 's/^/    /' ${./falco/wordpress-webshell.yaml}
+      echo '  pulsar-devos.yaml: |'
+      ${pkgs.gnused}/bin/sed 's/^/    /' ${./falco/devos.yaml}
     } > $out
   '';
 in

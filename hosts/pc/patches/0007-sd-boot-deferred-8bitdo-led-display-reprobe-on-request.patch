@@ -1,0 +1,205 @@
+From 0e31b8b0a46bb0591c4817476aef88e25c6a3b56 Mon Sep 17 00:00:00 2001
+From: SushyDev <gamefroggy16@gmail.com>
+Date: Sun, 4 Oct 2026 01:41:53 +0200
+Subject: [PATCH] sd-boot: deferred LED for the 8BitDo, display re-probe on
+ request only
+
+The 8BitDo Ultimate 2 receiver forwards no pad input at all until it has
+had a player LED command (measured: 0 reports in 15 s of button presses
+without one, ~3500 with). Skipping the LED entirely therefore left the
+pad connected but dead. It is now sent on the third one-second poll after
+the pad is claimed instead of right away, since a command straight after
+enumeration looks to be what tipped the receiver over before.
+
+The display-controller re-probe no longer fires when a gamepad appears,
+since it blanks every working screen. It now only happens on request:
+F5, Space, or the pad's Home button. Back takes over Home's old job of
+showing the help line. Displays the firmware exposes on its own are
+still picked up automatically, without a re-probe.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/boot/boot.c    | 11 +++++++----
+ src/boot/console.c | 19 +++++++------------
+ src/boot/console.h |  4 ----
+ src/boot/gamepad.c | 36 +++++++++++++++++++++++++-----------
+ 4 files changed, 39 insertions(+), 31 deletions(-)
+
+diff --git a/src/boot/boot.c b/src/boot/boot.c
+index ed1c455..54405ce 100644
+--- a/src/boot/boot.c
++++ b/src/boot/boot.c
+@@ -972,10 +972,13 @@ static bool menu_run(
+                         break;
+ 
+                 /* Re-probe displays, for one that was off at POST (a TV switched on later). Forces the
+-                 * graphics controllers to restart, so every screen blanks briefly. Gamepad Back. */
++                 * graphics controllers to restart (unless multigop-reconnect is off), so every screen
++                 * blanks briefly -- which is why only an explicit F5, Space or the pad's Home button
++                 * does it. */
+                 case KEYPRESS(0, SCAN_F5, 0):
++                case KEYPRESS(0, 0, ' '):
+                         if (textfb_active())
+-                                (void) textfb_poll(/* allow_reconnect= */ true);
++                                (void) textfb_poll(/* allow_reconnect= */ config->multigop_reconnect);
+                         else if (config->multigop)
+                                 (void) textfb_init();
+ 
+@@ -3575,8 +3578,8 @@ static EFI_STATUS run(EFI_HANDLE image) {
+                 if (menu) {
+                         /* Only take the displays over once we know we are showing a menu, so the
+                          * straight-to-boot path never touches display modes. */
+-                        if (config.multigop && textfb_init())
+-                                console_set_display_reconnect(config.multigop_reconnect);
++                        if (config.multigop)
++                                (void) textfb_init();
+ 
+                         if (config.gamepad)
+                                 (void) gamepad_init();
+diff --git a/src/boot/console.c b/src/boot/console.c
+index d8e51be..d5a9db8 100644
+--- a/src/boot/console.c
++++ b/src/boot/console.c
+@@ -20,12 +20,6 @@
+ /* How often to look for displays and gamepads that appeared after we started. */
+ #define DEVICE_POLL_USEC UINT64_C(1000000)
+ 
+-static bool display_reconnect_enabled = false;
+-
+-void console_set_display_reconnect(bool enable) {
+-        display_reconnect_enabled = enable;
+-}
+-
+ static void event_closep(EFI_EVENT *event) {
+         assert(event);
+ 
+@@ -131,13 +125,14 @@ EFI_STATUS console_key_read(uint64_t *ret_key, uint64_t timeout_usec) {
+                 if (timer != events[index])
+                         break;
+ 
+-                /* The EFI timer fired instead. A pad that just woke up is the best hint we get that
+-                 * someone sat down in front of a display that may have been off at POST (the TV
+-                 * case), so that is when the disruptive controller re-probe is worth doing. Doing it
+-                 * blindly on a timer would blank every working display each time. */
+-                bool new_pad = pad_event && gamepad_poll() > 0;
++                /* The EFI timer fired instead. Pick up pads and displays that appeared. The
++                 * disruptive controller re-probe for a display that was off at POST only ever
++                 * happens on request (F5, Space or the pad's Home button), since it blanks every
++                 * working display. */
++                if (pad_event)
++                        (void) gamepad_poll();
+                 if (textfb_active())
+-                        (void) textfb_poll(display_reconnect_enabled && new_pad);
++                        (void) textfb_poll(/* allow_reconnect= */ false);
+ 
+                 /* If this was just a watchdog or display-poll tick, loop again. */
+                 if (timeout_usec == UINT64_MAX)
+diff --git a/src/boot/console.h b/src/boot/console.h
+index f4630c5..3a2bc63 100644
+--- a/src/boot/console.h
++++ b/src/boot/console.h
+@@ -37,7 +37,3 @@ EFI_STATUS console_set_mode(int64_t mode);
+ EFI_STATUS console_query_mode(size_t *x_max, size_t *y_max);
+ EFI_STATUS query_screen_resolution(uint32_t *ret_width, uint32_t *ret_height);
+ void cmdline_append_console(char16_t **cmdline);
+-
+-/* Whether a gamepad appearing may force a display-controller re-probe (loader.conf
+- * multigop-reconnect, on by default). Blanks every display briefly, so it is event-driven only. */
+-void console_set_display_reconnect(bool enable);
+diff --git a/src/boot/gamepad.c b/src/boot/gamepad.c
+index e34fcfe..9692750 100644
+--- a/src/boot/gamepad.c
++++ b/src/boot/gamepad.c
+@@ -77,6 +77,7 @@ typedef struct {
+          * the chain from firmware to key press breaks. */
+         EFI_STATUS init_err, xfer_err;
+         bool init_skipped;
++        unsigned led_delay_polls;    /* polls left before the first LED command, 0 once sent */
+         uint32_t init_usb_status;
+         size_t interval, max_packet;
+         volatile uint32_t n_callbacks, n_reports;
+@@ -125,13 +126,13 @@ static uint64_t button_to_key(uint16_t button) {
+         case PAD_B:
+                 return KEYPRESS(0, SCAN_ESC, 0);
+         case PAD_BACK:
+-                return KEYPRESS(0, SCAN_F5, 0); /* re-probe displays, e.g. after switching the TV on */
++                return KEYPRESS(0, 0, 'h'); /* help */
+         case PAD_X:
+                 return KEYPRESS(0, 0, 'e'); /* edit the command line */
+         case PAD_Y:
+                 return KEYPRESS(0, 0, 'p'); /* status screen, so a pad alone can diagnose things */
+         case PAD_GUIDE:
+-                return KEYPRESS(0, 0, 'h'); /* help */
++                return KEYPRESS(0, SCAN_F5, 0); /* re-probe displays, e.g. after switching the TV on */
+         case PAD_LB:
+                 return KEYPRESS(0, SCAN_HOME, 0);
+         case PAD_RB:
+@@ -290,18 +291,21 @@ static Pad *pad_free_slot(void) {
+ }
+ 
+ /* The 8BitDo Ultimate 2 Wireless receiver locks up a few seconds after it gets the vendor init
+- * request, or a player LED command soon after enumeration: it stops responding and resets off the
+- * bus, dropping the pad. It reports fine without either, so it gets neither. */
++ * request: it stops responding and resets off the bus, dropping the pad. It also forwards no pad
++ * input at all until it has had a player LED command, which looks to be unsafe right after
++ * enumeration too. So it never gets the init request, and its LED command waits a few polls. */
+ static bool pad_is_8bitdo_ultimate2(const Pad *pad) {
+         return pad->vid == 0x2dc8 && pad->pid == 0x310b;
+ }
+ 
++#define LED_DELAY_POLLS_8BITDO 3U
++
+ static void xinput_send_led(Pad *pad) {
+         uint8_t report[] = { 0x01, 0x03, XINPUT_LED_PLAYER1_ON };
+         size_t len = sizeof(report);
+         uint32_t usb_status = 0;
+ 
+-        if (!pad->out_endpoint || pad_is_8bitdo_ultimate2(pad))
++        if (!pad->out_endpoint)
+                 return;
+ 
+         pad->led_err = pad->usb->UsbSyncInterruptTransfer(
+@@ -417,7 +421,10 @@ static bool pad_claim(EFI_HANDLE handle) {
+         }
+ 
+         pad->driven = true;
+-        xinput_send_led(pad);
++        if (pad_is_8bitdo_ultimate2(pad))
++                pad->led_delay_polls = LED_DELAY_POLLS_8BITDO;
++        else
++                xinput_send_led(pad);
+ 
+         log_debug("Driving XInput pad %04x:%04x on endpoint %#x, %zu bytes every %zums.",
+                   dev.IdVendor, dev.IdProduct, endpoint, max_packet, interval);
+@@ -478,10 +485,17 @@ size_t gamepad_poll(void) {
+ 
+         pads_prune();
+ 
+-        if (++n_polls % KEEPALIVE_POLLS == 0)
+-                FOREACH_ARRAY(pad, pads, MAX_PADS)
+-                        if (pad->driven)
++        n_polls++;
++        FOREACH_ARRAY(pad, pads, MAX_PADS) {
++                if (!pad->driven)
++                        continue;
++
++                if (pad->led_delay_polls > 0) {
++                        if (--pad->led_delay_polls == 0)
+                                 xinput_send_led(pad);
++                } else if (n_polls % KEEPALIVE_POLLS == 0)
++                        xinput_send_led(pad);
++        }
+ 
+         return pads_scan();
+ }
+@@ -563,8 +577,8 @@ void gamepad_print_diagnostics(void) {
+                 else
+                         printf_status(pad->init_err, "    init request: %m (USB status %#x)\n", pad->init_usb_status);
+                 printf_status(pad->xfer_err, "    interrupt transfer: %m\n");
+-                if (pad_is_8bitdo_ultimate2(pad))
+-                        printf("    LED/keepalive: skipped (breaks this receiver)\n");
++                if (pad->led_delay_polls > 0)
++                        printf("    LED/keepalive: first command in %u s\n", pad->led_delay_polls);
+                 else if (pad->out_endpoint)
+                         printf_status(pad->led_err, "    LED/keepalive on endpoint %#x: %m\n", pad->out_endpoint);
+                 else
