@@ -27,18 +27,18 @@
       },
       "locked": {
         "dir": "nix/host",
-        "lastModified": 1796425530,
-        "narHash": "sha256-N7NG92+0Rtg06e1UNrOgHFPHWeX5mekGef9WXecx9bo=",
+        "lastModified": 1797530062,
+        "narHash": "sha256-PRQpgz5iCGoOAslrANuxx3D9kw+dRAje+/g/fuETq4o=",
         "owner": "SushyDev",
         "repo": "coding_agent_framework",
-        "rev": "06f675fff4383b50ce2fb8f5431d495e0eed882c",
+        "rev": "e74cba77dc806f53fe78d05a79747905190f5f2b",
         "type": "github"
       },
       "original": {
         "dir": "nix/host",
         "owner": "SushyDev",
         "repo": "coding_agent_framework",
-        "rev": "06f675fff4383b50ce2fb8f5431d495e0eed882c",
+        "rev": "e74cba77dc806f53fe78d05a79747905190f5f2b",
         "type": "github"
       }
     },
@@ -149,18 +149,17 @@
       },
       "locked": {
         "dir": "nix/host",
-        "lastModified": 1796496233,
-        "narHash": "sha256-JUtibc5idulSDYequov9BQh0vF5eLwHkRmkET1mpvME=",
+        "lastModified": 1797604054,
+        "narHash": "sha256-wKHS6zUCjowQsr9/+oZo4gs6Hf0f1N5pRqx04WbWYRo=",
         "ref": "main",
-        "rev": "3b8121e88cdbfa05db79607b3025943a4e3bfc68",
-        "revCount": 657,
+        "rev": "4d03074283b23e0b7f4a03a49f5ddc38a7df42b8",
+        "revCount": 970,
         "type": "git",
         "url": "ssh://git@github.com/Bentix-Software/bentix_devos"
       },
       "original": {
         "dir": "nix/host",
         "ref": "main",
-        "rev": "3b8121e88cdbfa05db79607b3025943a4e3bfc68",
         "type": "git",
         "url": "ssh://git@github.com/Bentix-Software/bentix_devos"
       }
