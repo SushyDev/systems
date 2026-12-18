@@ -17,6 +17,7 @@ in
     ./services.nix
     #./k3s.nix
     ./caf-host.nix
+    ./wireguard.nix
 
     ./system/default.nix
     ../../modules/shared/fonts.nix
