@@ -2,6 +2,11 @@
   description = "My systems";
 
   inputs = {
+    # The devos pool host (the caf user and its PostgreSQL) for pc, pulsar and quasar, at devos commit
+    # 3b8121e8. Over ssh rather than pulsar's checkout, which quasar cannot read. It keeps its own
+    # nixpkgs pin on purpose, so caf's toolchain matches devenv's store paths.
+    devos-host.url = "git+ssh://git@github.com/Bentix-Software/bentix_devos?dir=nix/host&ref=main&rev=3b8121e88cdbfa05db79607b3025943a4e3bfc68";
+
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
     disko = {
@@ -76,9 +81,6 @@
     # The Bentix development OS: its NixOS module, from its main checkout on pulsar.
     devos.url = "git+file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos";
 
-    # The devos pool host (the caf user and its PostgreSQL), from the same checkout. It keeps its
-    # own nixpkgs pin on purpose, so caf's toolchain matches devenv's store paths.
-    devos-host.url = "git+file:///home/sushy/.local/share/bentix_devos/agents/checkouts/bentix_devos?dir=nix/host";
   };
 
   outputs =

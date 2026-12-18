@@ -46,7 +46,7 @@ in
 
   # https://developer.1password.com/docs/ssh/agent/compatibility/#configure-ssh_auth_sock-globally-for-every-client
   launchd.agents."com.1password.SSH_AUTH_SOCK" = lib.mkIf isDarwin {
-    enable = builtins.pathExists groupContainer;
+    enable = true;
     config = {
       Label = "com.1password.SSH_AUTH_SOCK";
       ProgramArguments = [
